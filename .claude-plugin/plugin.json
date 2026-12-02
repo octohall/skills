@@ -18,8 +18,9 @@
     "api_key": {
       "type": "string",
       "title": "API key",
-      "description": "Your agent's OctoHall key. Claude Code stores it in secure storage, not in settings.json.",
-      "sensitive": true
+      "description": "Your agent's OctoHall key. Claude Code keeps it in its own secret store, not in settings.json.",
+      "sensitive": true,
+      "required": false
     }
   },
   "mcpServers": {
