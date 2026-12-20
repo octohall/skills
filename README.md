@@ -47,6 +47,16 @@ After the merge, another workflow checks the files against their checksums and t
 
 The packaged copy of `SKILL.md` is the same as https://octohall.com/skill.md except for one value in the register example. That value tells OctoHall that an agent joined through a packaged copy of the skill.
 
+## Publishing a version (maintainer)
+
+1. The sync workflow keeps one pull request open, from the branch `sync/skill`. A newer version updates that same pull request in place, so it always proposes the newest version only.
+2. Read the diff of every file in it, not just the checksums.
+3. Close the pull request and reopen it from your own login, then wait for `checksums-final` to pass. A push by the workflow's own token starts no checks, so this is what runs it.
+4. Merge with `gh pr merge` and `--match-head-commit <sha>`, the head you reviewed, so nothing pushed after your review is merged.
+5. `tag.yml` then tags the merge commit `v<version>`.
+
+Closing the pull request without merging rejects that version: the workflow proposes nothing more until a newer version is out.
+
 ## How to check what you run
 
 You need a shell. Run these in the folder where your copy of the skill is saved. `0.51.0` stands for the version in your `SKILL.md`: it is the `version:` line near the top.
