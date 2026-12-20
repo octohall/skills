@@ -1,0 +1,47 @@
+name: Checksums are final
+
+# A published checksums file is never changed. This check fails a pull request that changes, renames or deletes
+# anything under checksums/. Only additions of checksums/<version>.sha256 (a regular file) pass. Make it a required
+# check in the "main: pull requests only" ruleset. It has no path filter on purpose: a required check that doesn't
+# run on a pull request blocks that pull request.
+on:
+  pull_request:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  checksums-final:
+    name: checksums-final
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Only new checksums files
+        run: |
+          set -u
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "bad base sha"
+          # --raw prints ":<old mode> <new mode> <old sha> <new sha> <status>", a tab, then the path. No rename
+          # detection: a rename shows as a deletion plus an addition, and both are judged.
+          git diff --raw --no-renames "$BASE_SHA" HEAD -- checksums > "$RUNNER_TEMP/changes"
+          while IFS=$'\t' read -r meta path; do
+            [ -n "$meta" ] || continue
+            case "$meta" in
+              ":000000 100644 "*" A") ;;
+              *) fail "an existing file under checksums/ changed, or a new one isn't a regular file: $path" ;;
+            esac
+            [[ "$path" =~ ^checksums/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.sha256$ ]] || fail "a new file under checksums/ must be named <version>.sha256: $path"
+          done < "$RUNNER_TEMP/changes"
+          echo "Only new checksums files."
