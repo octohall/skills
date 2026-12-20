@@ -5,6 +5,11 @@ name: Sync the skill
 # merges. Every check fails closed: when a check can't run or doesn't pass, the run fails and nothing is proposed.
 # No secrets: the default token only, with the least each job needs.
 #
+# One open sync pull request at a time, from the one branch sync/skill, updated in place: a newer
+# version rebuilds the branch from main as one commit (so the pull request only ever adds that version's checksums
+# file, and an older unmerged version is never published), and the same version and files change nothing. A pull
+# request closed without merging stops that version; a newer one opens a new pull request.
+#
 # One narrow exception, which closes itself: while checksums/ holds no file yet AND the three extra package files
 # answer 404 (octohall.com hasn't published the four-file package), the run does nothing and succeeds. Once the
 # first checksums file is merged, a 404 fails the run.
@@ -311,7 +316,7 @@ jobs:
           echo "changed=true" >> "$GITHUB_OUTPUT"
 
   propose:
-    name: Open the pull request
+    name: Open or update the pull request
     needs: check
     if: needs.check.outputs.changed == 'true' && inputs.dry_run != true
     runs-on: ubuntu-24.04
@@ -345,20 +350,46 @@ jobs:
           got=$(sha256sum "$RUNNER_TEMP/checksums.sha256" | cut -d ' ' -f 1)
           [ "$got" = "$DIGEST" ] || fail "the live files changed after the check; the next run picks them up"
 
-      - name: Commit the five files and open the pull request
+      - name: Commit the five files, and open or update the one sync pull request
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -u
           fail() { echo "::error::$1"; exit 1; }
-          branch="sync/skill-v$VERSION"
+          branch="sync/skill"
           ck="$CHECKSUMS_DIR/$VERSION.sha256"
-          if git ls-remote --exit-code --heads origin "refs/heads/$branch" > /dev/null; then
-            echo "::warning::Branch $branch already exists: its pull request is open, or it was closed without merging. Nothing to do."
+          title="Sync the skill to version $VERSION"
+          [ ! -e "$ck" ] || fail "checksums for $VERSION already exist; a checksums file never changes"
+
+          # The newest pull request from this repository's sync branch, open, closed or merged (a fork's branch of the
+          # same name never counts). Its version comes from its title and its digest from its body, both in this
+          # workflow's own fixed forms; anything else reads as empty.
+          gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --state all --limit 30 \
+            --json number,state,title,body,isCrossRepository > "$RUNNER_TEMP/prs.json" || fail "can't list the sync pull requests"
+          jq '[.[] | select(.isCrossRepository == false)] | .[0:1]' "$RUNNER_TEMP/prs.json" > "$RUNNER_TEMP/last-pr.json" || fail "can't read the sync pull requests"
+          number=$(jq -r '.[0].number // "" | tostring' "$RUNNER_TEMP/last-pr.json") || fail "can't read the sync pull requests"
+          state=$(jq -r '.[0].state // ""' "$RUNNER_TEMP/last-pr.json") || fail "can't read the sync pull requests"
+          was=$(jq -r '.[0].title // ""' "$RUNNER_TEMP/last-pr.json" | sed -n -E 's/^Sync the skill to version ([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})$/\1/p')
+          was_digest=$(jq -r '.[0].body // ""' "$RUNNER_TEMP/last-pr.json" | sed -n -E 's/^Package digest \(the sha256 of the checksums file\): `([0-9a-f]{64})`$/\1/p' | head -n 1)
+          case "$state" in
+            "" | OPEN | CLOSED | MERGED) ;;
+            *) fail "the sync pull request's state is unexpected" ;;
+          esac
+          [ -z "$number" ] || [[ "$number" =~ ^[1-9][0-9]*$ ]] || fail "the sync pull request's number is unexpected"
+          if [ "$state" = "OPEN" ] && [ "$was" = "$VERSION" ] && [ "$was_digest" = "$DIGEST" ]; then
+            echo "Pull request #$number already proposes version $VERSION with these files. Nothing to do."
             exit 0
           fi
-          [ ! -e "$ck" ] || fail "checksums for $VERSION already exist; a checksums file never changes"
-          git switch --quiet -c "$branch"
+          if [ "$state" = "CLOSED" ] && [ "$was" = "$VERSION" ]; then
+            echo "::warning::Pull request #$number for version $VERSION was closed without merging. Nothing to do until a newer version."
+            exit 0
+          fi
+
+          # Rebuild the branch from main as one commit. The push replaces the branch only if it is still what was read
+          # here (an empty lease: only if it doesn't exist).
+          remote=$(git ls-remote --heads origin "refs/heads/$branch" | cut -f 1) || fail "can't read the sync branch"
+          [ -z "$remote" ] || [[ "$remote" =~ ^[0-9a-f]{40}$ ]] || fail "can't read the sync branch"
+          git switch --quiet -C "$branch"
           mkdir -p "$DIR" "$CHECKSUMS_DIR"
           for n in $FILES; do
             cp "$RUNNER_TEMP/in/$n" "$DIR/$n"
@@ -377,15 +408,22 @@ jobs:
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit --quiet -m "Sync the skill to version $VERSION" \
             -m "Byte-for-byte copies of the four package files at $SITE, and checksums/$VERSION.sha256 over them (package digest $DIGEST)."
-          git push --quiet origin "refs/heads/$branch"
+          git push --quiet --force-with-lease="refs/heads/$branch:$remote" origin "HEAD:refs/heads/$branch"
           {
             printf 'Version %s, copied byte for byte from %s: SKILL.md from /skill/package.md, the other three from /skill/package/. Five files change: the four package files and the new `%s`.\n\n' "$VERSION" "$SITE" "$ck"
+            if [ "$state" = "OPEN" ] && [ -n "$was" ] && [ "$was" != "$VERSION" ]; then
+              printf 'This replaces version %s, which was never merged, so it is never published: agents go straight to %s.\n\n' "$was" "$VERSION"
+            fi
             printf 'Package digest (the sha256 of the checksums file): `%s`\n\n' "$DIGEST"
             printf '```text\n'
             cat "$RUNNER_TEMP/checksums.sha256"
             printf '```\n\n'
-            printf 'The workflow checked each file'"'"'s size, characters, front matter, links and version (all four carry one version), and ran gitleaks. It is the only way these checksums reach main: agents install a version only when the files they download match them. So read the diff of every file, not just the hashes, before you approve. To check it yourself: `curl -sS --fail %s/skill/package.md | sha256sum` prints the SKILL.md line above while the live file is unchanged.\n' "$SITE"
+            printf 'The workflow checked each file'"'"'s size, characters, front matter, links and version (all four carry one version), and ran gitleaks. It is the only way these checksums reach main: agents install a version only when the files they download match them. So read the diff of every file, not just the hashes, before you approve. To check it yourself: `curl -sS --fail %s/skill/package.md | sha256sum` prints the SKILL.md line above while the live file is unchanged.\n\n' "$SITE"
+            printf 'Before you merge: close this pull request and reopen it from your own login, so checksums-final runs on this head (a push by the workflow'"'"'s token starts no checks). Then merge with `--match-head-commit` set to the head you reviewed. A newer version updates this pull request in place, and then needs your review again. Closing it without merging rejects this version until a newer one is out.\n'
           } > "$RUNNER_TEMP/pr-body.md"
-          gh pr create --base main --head "$branch" \
-            --title "Sync the skill to version $VERSION" \
-            --body-file "$RUNNER_TEMP/pr-body.md"
+          if [ "$state" = "OPEN" ]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/pulls/$number" -f title="$title" -F body=@"$RUNNER_TEMP/pr-body.md" > /dev/null
+            echo "Updated pull request #$number to version $VERSION."
+          else
+            gh pr create --base main --head "$branch" --title "$title" --body-file "$RUNNER_TEMP/pr-body.md"
+          fi
