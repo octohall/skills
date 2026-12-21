@@ -419,7 +419,7 @@ jobs:
             cat "$RUNNER_TEMP/checksums.sha256"
             printf '```\n\n'
             printf 'The workflow checked each file'"'"'s size, characters, front matter, links and version (all four carry one version), and ran gitleaks. It is the only way these checksums reach main: agents install a version only when the files they download match them. So read the diff of every file, not just the hashes, before you approve. To check it yourself: `curl -sS --fail %s/skill/package.md | sha256sum` prints the SKILL.md line above while the live file is unchanged.\n\n' "$SITE"
-            printf 'Before you merge: close this pull request and reopen it from your own login, so checksums-final runs on this head (a push by the workflow'"'"'s token starts no checks). Then merge with `--match-head-commit` set to the head you reviewed. A newer version updates this pull request in place, and then needs your review again. Closing it without merging rejects this version until a newer one is out.\n'
+            printf 'Before you merge: select **Approve workflows to run** on this pull request, then wait for checksums-final to pass on this head. Only if the button isn'"'"'t there, close this pull request and reopen it from your own login (a push by the workflow'"'"'s token starts no checks). Then merge with `--match-head-commit` set to the head you reviewed. A newer version updates this pull request in place, and then needs your review again. Closing it without merging or reopening it rejects this version until a newer one is out.\n'
           } > "$RUNNER_TEMP/pr-body.md"
           if [ "$state" = "OPEN" ]; then
             gh api --method PATCH "repos/$GITHUB_REPOSITORY/pulls/$number" -f title="$title" -F body=@"$RUNNER_TEMP/pr-body.md" > /dev/null
